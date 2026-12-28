@@ -1,14 +1,12 @@
-use std::time::Duration;
-
-use anyhow::{Context, Result, ensure};
-use ashpd::desktop::{
-    Session,
-    remote_desktop::{Axis, KeyState, RemoteDesktop},
+use crate::{
+    Desktop,
+    keyboard::{self, Key},
+    platform::Controller,
 };
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+use std::time::Duration;
 use tokio::time::sleep;
-
-use crate::{Desktop, Portal, keyboard};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -21,53 +19,16 @@ pub enum Button {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Held {
-    Key(i32),
+    Key(Key),
     Button(Button),
-}
-
-// A non-responsive compositor must not prevent the remaining release attempts.
-async fn notify(call: impl Future<Output = ashpd::Result<()>>) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(2), call)
-        .await
-        .context("portal input timed out; delivery unknown")??;
-    Ok(())
-}
-
-impl Portal {
-    fn control(&self) -> Result<(&RemoteDesktop, &Session<RemoteDesktop>)> {
-        match self {
-            Self::Control(remote, session) => Ok((remote, session)),
-            Self::View(_) => anyhow::bail!("view-only session"),
-        }
-    }
-
-    async fn send(&self, input: Held, state: KeyState) -> Result<()> {
-        let (remote, session) = self.control()?;
-        match input {
-            Held::Key(code) => {
-                notify(remote.notify_keyboard_keycode(session, code, state, Default::default()))
-                    .await?
-            }
-            Held::Button(button) => {
-                let code = match button {
-                    Button::Left => 0x110,
-                    Button::Right => 0x111,
-                    Button::Middle => 0x112,
-                };
-                notify(remote.notify_pointer_button(session, code, state, Default::default()))
-                    .await?;
-            }
-        }
-        Ok(())
-    }
 }
 
 // Keep each pending release recorded across await points. A cancelled future can
 // then be followed by close(), and a failed release cannot skip the modifiers.
-pub(crate) async fn release(portal: &Portal, held: &mut Vec<Held>) -> Result<()> {
+pub(crate) async fn release(controller: &Controller, held: &mut Vec<Held>) -> Result<()> {
     let mut result = Ok(());
     for i in (0..held.len()).rev() {
-        match portal.send(held[i], KeyState::Released).await {
+        match controller.send(held[i], false).await {
             Ok(()) => {
                 held.remove(i);
             }
@@ -83,23 +44,19 @@ impl Desktop {
         !self.held.is_empty()
     }
 
-    fn portal(&self) -> &Portal {
-        self.portal.as_ref().unwrap()
-    }
-
     pub(crate) async fn release_all(&mut self) -> Result<()> {
-        release(self.portal.as_ref().unwrap(), &mut self.held).await
+        release(self.backend.controller(), &mut self.held).await
     }
 
     async fn press(&mut self, input: Held) -> Result<()> {
         // A lost D-Bus reply does not prove the press wasn't delivered.
-        self.ensure_open()?;
+        self.backend.ensure_open()?;
         self.held.push(input);
-        self.portal().send(input, KeyState::Pressed).await
+        self.backend.controller().send(input, true).await
     }
 
     fn ready(&self, keyboard: bool) -> Result<()> {
-        self.ensure_open()?;
+        self.backend.ensure_open()?;
         ensure!(self.held.is_empty(), "unreleased input; close this session");
         if keyboard {
             ensure!(self.access.keyboard, "keyboard access required");
@@ -109,24 +66,11 @@ impl Desktop {
         Ok(())
     }
 
-    async fn motion(&self, index: usize, (x, y): (f64, f64)) -> Result<()> {
-        let (remote, session) = self.portal().control()?;
-        notify(remote.notify_pointer_motion_absolute(
-            session,
-            self.feed(index)?.node,
-            x,
-            y,
-            Default::default(),
-        ))
-        .await?;
-        Ok(())
-    }
-
     pub async fn move_to(&mut self, index: usize, x: usize, y: usize) -> Result<()> {
         self.ready(false)?;
-        let point = self.feed(index)?.monitor.logical_position(x, y)?;
-        self.inspect(index, |_| ())?;
-        self.motion(index, point).await
+        let point = self.backend.monitor(index)?.logical_position(x, y)?;
+        self.backend.validate(index)?;
+        self.backend.motion(index, point).await
     }
 
     /// Click at the current pointer location, without moving it.
@@ -144,7 +88,7 @@ impl Desktop {
         to: (usize, usize),
         button: Button,
     ) -> Result<()> {
-        let monitor = self.feed(index)?.monitor;
+        let monitor = self.backend.monitor(index)?;
         let start = monitor.logical_position(from.0, from.1)?;
         let end = monitor.logical_position(to.0, to.1)?;
         self.move_to(index, from.0, from.1).await?;
@@ -153,11 +97,12 @@ impl Desktop {
             for step in 1..=20 {
                 sleep(Duration::from_millis(12)).await;
                 let interpolate = |a, b| a + (b - a) * (step as f64 / 20.0);
-                self.motion(
-                    index,
-                    (interpolate(start.0, end.0), interpolate(start.1, end.1)),
-                )
-                .await?;
+                self.backend
+                    .motion(
+                        index,
+                        (interpolate(start.0, end.0), interpolate(start.1, end.1)),
+                    )
+                    .await?;
             }
             Ok(())
         }
@@ -169,18 +114,10 @@ impl Desktop {
     /// Discrete wheel steps at the current pointer. Positive steps go down or right.
     pub async fn scroll(&mut self, steps: i32, horizontal: bool) -> Result<()> {
         self.ready(false)?;
-        let (remote, session) = self.portal().control()?;
-        let axis = if horizontal {
-            Axis::Horizontal
-        } else {
-            Axis::Vertical
-        };
-        notify(remote.notify_pointer_axis_discrete(session, axis, steps, Default::default()))
-            .await?;
-        Ok(())
+        self.backend.scroll(steps, horizontal).await
     }
 
-    async fn chord(&mut self, codes: Vec<i32>) -> Result<()> {
+    async fn chord(&mut self, codes: Vec<Key>) -> Result<()> {
         self.ready(true)?;
         for code in codes {
             if let Err(error) = self.press(Held::Key(code)).await {

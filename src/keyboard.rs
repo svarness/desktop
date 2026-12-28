@@ -1,64 +1,80 @@
 use anyhow::{Result, bail, ensure};
 
-const CTRL: i32 = 29;
-const SHIFT: i32 = 42;
-const ALT: i32 = 56;
-const META: i32 = 125;
+// Ordinary US keys have the same physical positions in PC scan set 1 and
+// Linux evdev. Navigation keys and Meta need platform-specific encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Key {
+    Scan(u8),
+    Meta,
+    Home,
+    Up,
+    PageUp,
+    Left,
+    Right,
+    End,
+    Down,
+    PageDown,
+    Insert,
+    Delete,
+}
+use Key::*;
+const CTRL: Key = Scan(29);
+const SHIFT: Key = Scan(42);
+const ALT: Key = Scan(56);
 
-// Each run starts at a Linux evdev keycode, not an XKB keycode.
-const US_ROWS: &[(i32, &str, &str)] = &[
+const US_ROWS: &[(u8, &str, &str)] = &[
     (2, "1234567890-=", "!@#$%^&*()_+"),
     (16, "qwertyuiop[]", "QWERTYUIOP{}"),
     (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
     (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
 ];
 
-fn character(c: char) -> Result<(i32, bool)> {
+fn character(c: char) -> Result<(Key, bool)> {
     match c {
-        '\t' => return Ok((15, false)),
-        '\n' => return Ok((28, false)),
-        ' ' => return Ok((57, false)),
+        '\t' => return Ok((Scan(15), false)),
+        '\n' => return Ok((Scan(28), false)),
+        ' ' => return Ok((Scan(57), false)),
         _ => {}
     }
     for &(start, plain, shifted) in US_ROWS {
         if let Some(i) = plain.find(c) {
-            return Ok((start + i as i32, false));
+            return Ok((Scan(start + i as u8), false));
         }
         if let Some(i) = shifted.find(c) {
-            return Ok((start + i as i32, true));
+            return Ok((Scan(start + i as u8), true));
         }
     }
     bail!("unsupported US keyboard character: {c:?}")
 }
 
-fn key(name: &str) -> Result<(i32, bool)> {
+fn key(name: &str) -> Result<(Key, bool)> {
     let code = match name.to_ascii_lowercase().as_str() {
         "ctrl" | "control" => CTRL,
         "shift" => SHIFT,
         "alt" => ALT,
-        "meta" | "super" | "win" => META,
-        "esc" | "escape" => 1,
-        "backspace" => 14,
-        "tab" => 15,
-        "enter" | "return" => 28,
-        "space" => 57,
-        "capslock" => 58,
-        "home" => 102,
-        "up" => 103,
-        "pageup" | "pgup" => 104,
-        "left" => 105,
-        "right" => 106,
-        "end" => 107,
-        "down" => 108,
-        "pagedown" | "pgdn" => 109,
-        "insert" | "ins" => 110,
-        "delete" | "del" => 111,
-        "f10" => 68,
-        "f11" => 87,
-        "f12" => 88,
+        "meta" | "super" | "win" => Meta,
+        "esc" | "escape" => Scan(1),
+        "backspace" => Scan(14),
+        "tab" => Scan(15),
+        "enter" | "return" => Scan(28),
+        "space" => Scan(57),
+        "capslock" => Scan(58),
+        "home" => Home,
+        "up" => Up,
+        "pageup" | "pgup" => PageUp,
+        "left" => Left,
+        "right" => Right,
+        "end" => End,
+        "down" => Down,
+        "pagedown" | "pgdn" => PageDown,
+        "insert" | "ins" => Insert,
+        "delete" | "del" => Delete,
+        "f10" => Scan(68),
+        "f11" => Scan(87),
+        "f12" => Scan(88),
         "plus" => return character('+'),
         s => match s.as_bytes() {
-            [b'f', n @ b'1'..=b'9'] => 59 + i32::from(*n - b'1'),
+            [b'f', n @ b'1'..=b'9'] => Scan(59 + *n - b'1'),
             [c] => return character(char::from(*c)),
             _ => bail!("unknown key: {name:?}"),
         },
@@ -66,7 +82,7 @@ fn key(name: &str) -> Result<(i32, bool)> {
     Ok((code, false))
 }
 
-pub(crate) fn chord(input: &str) -> Result<Vec<i32>> {
+pub(crate) fn chord(input: &str) -> Result<Vec<Key>> {
     let mut keys = Vec::new();
     let mut needs_shift = false;
     for name in input.split('+').map(str::trim) {
@@ -79,11 +95,11 @@ pub(crate) fn chord(input: &str) -> Result<Vec<i32>> {
     if needs_shift && !keys.contains(&SHIFT) {
         keys.push(SHIFT);
     }
-    keys.sort_by_key(|&code| !matches!(code, CTRL | SHIFT | ALT | META));
+    keys.sort_by_key(|&code| !matches!(code, CTRL | SHIFT | ALT | Meta));
     Ok(keys)
 }
 
-pub(crate) fn text(input: &str) -> Result<Vec<Vec<i32>>> {
+pub(crate) fn text(input: &str) -> Result<Vec<Vec<Key>>> {
     input
         .chars()
         .map(|c| {
@@ -103,10 +119,16 @@ mod tests {
 
     #[test]
     fn chords_put_modifiers_first_and_resolve_aliases() {
-        assert_eq!(chord("A + control + Shift").unwrap(), [29, 42, 30]);
-        assert_eq!(chord("Enter").unwrap(), [28]);
-        assert_eq!(chord("Alt+F4").unwrap(), [56, 62]);
-        assert_eq!(chord("ctrl+shift+plus").unwrap(), [29, 42, 13]);
+        assert_eq!(
+            chord("A + control + Shift").unwrap(),
+            [Scan(29), Scan(42), Scan(30)]
+        );
+        assert_eq!(chord("Enter").unwrap(), [Scan(28)]);
+        assert_eq!(chord("Alt+F4").unwrap(), [Scan(56), Scan(62)]);
+        assert_eq!(
+            chord("ctrl+shift+plus").unwrap(),
+            [Scan(29), Scan(42), Scan(13)]
+        );
     }
 
     #[test]
@@ -120,9 +142,14 @@ mod tests {
     fn text_plans_each_character_separately() {
         assert_eq!(
             text("aA !").unwrap(),
-            [vec![30], vec![42, 30], vec![57], vec![42, 2]]
+            [
+                vec![Scan(30)],
+                vec![Scan(42), Scan(30)],
+                vec![Scan(57)],
+                vec![Scan(42), Scan(2)]
+            ]
         );
-        assert_eq!(text("\n\t").unwrap(), [vec![28], vec![15]]);
+        assert_eq!(text("\n\t").unwrap(), [vec![Scan(28)], vec![Scan(15)]]);
     }
 
     #[test]
