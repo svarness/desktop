@@ -1,0 +1,62 @@
+# desktop
+
+Rust library and CLI for Linux desktop automation. Uses the XDG ScreenCast and RemoteDesktop portals, PipeWire and GStreamer. First target: KDE Plasma on Wayland. No daemon, API keys or browser required.
+
+## Build and check
+
+Requires Rust, pkg-config, GStreamer development files and the `pipewiresrc`, `videoconvert` and `appsink` plugins. The GTK4 test window is a development dependency, not part of the CLI.
+
+```sh
+cargo build --locked
+cargo test --locked --all-targets
+cargo run --locked --example probe
+```
+
+Move the probe onto a monitor, start the test and approve the KDE prompt. Leave the pointer still. The probe clicks once only after GTK reports the pointer within three logical units of the target centre. It checks for a release event and a green square in the captured frame.
+
+## CLI
+
+```sh
+./target/debug/desktop --help
+./target/debug/desktop monitors
+./target/debug/desktop screenshot capture.png --monitor 0
+```
+
+Each command opens its own portal session. `monitors` and `screenshot` request screen access only. Screenshots are cursor-free PNGs written to new files only. Monitor indices start at zero and refer to the current selection sorted by logical origin (x, then y). Select the same displays each time or use `serve` to keep the selection fixed. When sharing multiple monitors, specify `--monitor` for all coordinates and screenshots.
+
+Coordinates start at the top left of the selected screenshot, in pixels. Do not add the monitor origin or apply scaling yourself. A click moves the pointer before pressing the button. These commands send real input:
+
+```sh
+./target/debug/desktop move 300 200 --monitor 0
+./target/debug/desktop click 300 200 --monitor 0 --button right
+./target/debug/desktop drag 300 200 500 200 --monitor 0
+./target/debug/desktop scroll -2
+./target/debug/desktop key ctrl+shift+a
+./target/debug/desktop type 'Hello!'
+```
+
+Scroll acts at the current pointer. Positive steps go down, or right with `--horizontal`. Keys and text go to the focused window. Text uses US keyboard positions with Caps Lock off; printable ASCII, tab and newline are supported. The entire string is validated before typing.
+
+## Persistent session
+
+`desktop serve` requests screen access once. Add `--pointer` or `--keyboard` to enable those devices. Send one JSON object per line; each line gets a result or error. Close stdin to end the session. Ctrl+C interrupts the current action and attempts to release held keys and buttons before closing.
+
+```sh
+./target/debug/desktop serve <<'JSON'
+{"id":1,"op":"monitors"}
+{"id":2,"op":"screenshot","monitor":0,"path":"before.png"}
+JSON
+```
+
+The input operations use the same names as the CLI. For example, with `serve --pointer --keyboard`:
+
+```jsonl
+{"id":3,"op":"move","monitor":0,"x":300,"y":200}
+{"id":4,"op":"click","monitor":0,"x":300,"y":200,"button":"left"}
+{"id":5,"op":"drag","monitor":0,"x":300,"y":200,"to_x":500,"to_y":200}
+{"id":6,"op":"scroll","steps":-2,"horizontal":false}
+{"id":7,"op":"key","chord":"ctrl+a"}
+{"id":8,"op":"type","text":"Hello!"}
+```
+
+An input result confirms portal delivery, not the application's response. Screenshots use the latest frame; allow the application to redraw before checking the result. For an in-memory Rust example, see [the probe](examples/probe/portal.rs).
