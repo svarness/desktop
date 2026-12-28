@@ -2,6 +2,9 @@
 name = "desktop"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/svarness/desktop"
+description = "Wayland desktop automation for Linux through the XDG desktop portals"
 publish = false
 
 [dependencies]
