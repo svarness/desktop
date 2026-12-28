@@ -25,6 +25,14 @@ pub(crate) enum Held {
     Button(Button),
 }
 
+// A non-responsive compositor must not prevent the remaining release attempts.
+async fn notify(call: impl Future<Output = ashpd::Result<()>>) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .context("portal input timed out; delivery unknown")??;
+    Ok(())
+}
+
 impl Portal {
     fn control(&self) -> Result<(&RemoteDesktop, &Session<RemoteDesktop>)> {
         match self {
@@ -37,8 +45,7 @@ impl Portal {
         let (remote, session) = self.control()?;
         match input {
             Held::Key(code) => {
-                remote
-                    .notify_keyboard_keycode(session, code, state, Default::default())
+                notify(remote.notify_keyboard_keycode(session, code, state, Default::default()))
                     .await?
             }
             Held::Button(button) => {
@@ -47,8 +54,7 @@ impl Portal {
                     Button::Right => 0x111,
                     Button::Middle => 0x112,
                 };
-                remote
-                    .notify_pointer_button(session, code, state, Default::default())
+                notify(remote.notify_pointer_button(session, code, state, Default::default()))
                     .await?;
             }
         }
@@ -72,6 +78,11 @@ pub(crate) async fn release(portal: &Portal, held: &mut Vec<Held>) -> Result<()>
 }
 
 impl Desktop {
+    /// True after a cancelled operation or a failed release. Close before any more input.
+    pub fn has_pending_input(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     fn portal(&self) -> &Portal {
         self.portal.as_ref().unwrap()
     }
@@ -98,15 +109,14 @@ impl Desktop {
 
     async fn motion(&self, index: usize, (x, y): (f64, f64)) -> Result<()> {
         let (remote, session) = self.portal().control()?;
-        remote
-            .notify_pointer_motion_absolute(
-                session,
-                self.feed(index)?.node,
-                x,
-                y,
-                Default::default(),
-            )
-            .await?;
+        notify(remote.notify_pointer_motion_absolute(
+            session,
+            self.feed(index)?.node,
+            x,
+            y,
+            Default::default(),
+        ))
+        .await?;
         Ok(())
     }
 
@@ -163,8 +173,7 @@ impl Desktop {
         } else {
             Axis::Vertical
         };
-        remote
-            .notify_pointer_axis_discrete(session, axis, steps, Default::default())
+        notify(remote.notify_pointer_axis_discrete(session, axis, steps, Default::default()))
             .await?;
         Ok(())
     }

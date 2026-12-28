@@ -105,11 +105,15 @@ impl Portal {
         }
     }
 
-    async fn close(self) -> Result<()> {
-        match self {
-            Self::View(session) => session.close().await?,
-            Self::Control(_, session) => session.close().await?,
-        }
+    async fn close(&self) -> Result<()> {
+        timeout(Duration::from_secs(2), async {
+            match self {
+                Self::View(session) => session.close().await,
+                Self::Control(_, session) => session.close().await,
+            }
+        })
+        .await
+        .context("portal session close timed out")??;
         Ok(())
     }
 }
@@ -223,7 +227,8 @@ impl Desktop {
     pub async fn close(mut self) -> Result<()> {
         let released = self.release_all().await;
         self.feeds.clear();
-        let closed = self.portal.take().unwrap().close().await;
+        let closed = self.portal.as_ref().unwrap().close().await;
+        self.portal.take();
         released.and(closed)
     }
 }

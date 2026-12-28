@@ -240,19 +240,36 @@ async fn serve(desktop: &mut Desktop) -> Result<()> {
             Err(e) => json!({"id":id, "error":format!("{e:#}")}),
         };
         write_json(reply)?;
+        if desktop.has_pending_input() {
+            bail!("could not release input; closing session");
+        }
     }
     Ok(())
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
     let mode = Cli::parse().mode;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let stop = async {
+        tokio::select! {
+            _ = interrupt.recv() => "SIGINT",
+            _ = terminate.recv() => "SIGTERM",
+            _ = hangup.recv() => "SIGHUP",
+        }
+    };
+    tokio::pin!(stop);
     let mut desktop = tokio::select! {
-        _ = tokio::signal::ctrl_c() => bail!("cancelled"),
+        biased;
+        sig = &mut stop => bail!("cancelled by {sig}"),
         result = Desktop::open(mode.access()) => result?,
     };
     let result = tokio::select! {
-        _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("interrupted")),
+        biased;
+        sig = stop => Err(anyhow::anyhow!("interrupted by {sig}")),
         result = async {
             match mode {
                 Mode::Serve { .. } => serve(&mut desktop).await,
