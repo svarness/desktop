@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use desktop::{Access, Button, Desktop};
+use desktop::{Access, Button, Desktop, Monitor};
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
 };
 
 use crate::{
+    inputs::{self, Observed},
     marker::{Hit, Image},
     target::Pointer,
 };
@@ -15,7 +16,7 @@ use crate::{
 async fn aim(
     desktop: &mut Desktop,
     pointer: &mut watch::Receiver<Pointer>,
-) -> Result<(usize, Hit)> {
+) -> Result<(Monitor, Hit)> {
     let monitors: Vec<_> = desktop.monitors().collect();
     for monitor in &monitors {
         println!("{monitor:?}");
@@ -55,24 +56,21 @@ async fn aim(
         ),
     }
     sleep(Duration::from_millis(80)).await;
-    Ok((monitor.index, hit))
+    Ok((monitor, hit))
 }
 
 pub async fn run(
     mut pointer: watch::Receiver<Pointer>,
+    observed: Option<watch::Receiver<Observed>>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     tokio::pin!(stop);
     let mut desktop = tokio::select! {
         _ = &mut stop => bail!("cancelled; no click sent"),
-        result = Desktop::open(Access { screen: true, pointer: true, keyboard: false }) => result?,
+        result = Desktop::open(Access { screen: true, pointer: true, keyboard: observed.is_some() }) => result?,
     };
-    let result = async {
-        let (index, hit) = tokio::select! {
-            biased;
-            _ = stop => bail!("cancelled; no click sent"),
-            result = aim(&mut desktop, &mut pointer) => result?,
-        };
+    let test = async {
+        let (monitor, hit) = aim(&mut desktop, &mut pointer).await?;
         let position = *pointer.borrow();
         ensure!(position.centered(), "pointer moved away; no click sent");
         println!("GTK measured offset {position:?} from center; sending one left click");
@@ -80,16 +78,24 @@ pub async fn run(
         timeout(Duration::from_secs(3), async {
             pointer.wait_for(|p| matches!(p, Pointer::Clicked)).await?;
             loop {
-                if desktop.inspect(index, |frame| Image(frame).turned_green(hit))? {
+                if desktop.inspect(monitor.index, |frame| Image(frame).turned_green(hit))? {
                     return Ok::<_, anyhow::Error>(());
                 }
                 sleep(Duration::from_millis(30)).await;
             }
         })
         .await
-        .context("click sent but GTK release and green frame were not both observed")?
-    }
-    .await;
-    let closed = desktop.close().await;
-    result.and(closed)
+        .context("click sent but GTK release and green frame were not both observed")??;
+        if let Some(observed) = observed {
+            inputs::verify(&mut desktop, monitor, hit.pixel, &pointer, observed).await?;
+        }
+        Ok(())
+    };
+    let result = tokio::select! {
+        biased;
+        _ = stop => Err(anyhow::anyhow!("probe cancelled")),
+        result = test => result,
+    };
+    desktop.close().await?;
+    result
 }

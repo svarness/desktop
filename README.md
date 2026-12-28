@@ -14,6 +14,8 @@ cargo run --locked --example probe
 
 Move the probe onto a monitor, start the test and approve the KDE prompt. Leave the pointer still. The probe clicks once only after GTK reports the pointer within three logical units of the target centre. It checks for a release event and a green square in the captured frame.
 
+Run `cargo run --locked --example probe -- --input` to also test the keyboard, scrolling and dragging. Start the input test and approve the prompt. Leave the mouse and keyboard alone until the window closes. The probe checks that its focused field receives `Test7`, that Ctrl+A followed by `z` replaces the text, and that GTK reports a downward scroll and a completed drag on the square.
+
 ## CLI
 
 ```sh

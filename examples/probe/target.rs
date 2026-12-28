@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use gtk::{glib, prelude::*};
 use tokio::sync::{oneshot, watch};
 
-use crate::portal;
+use crate::{inputs, portal};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Pointer {
@@ -19,7 +19,7 @@ impl Pointer {
     }
 }
 
-fn marker(pointer: watch::Sender<Pointer>) -> gtk::DrawingArea {
+fn marker(pointer: watch::Sender<Pointer>, entry: Option<gtk::Entry>) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(160)
         .content_height(160)
@@ -66,6 +66,9 @@ fn marker(pointer: watch::Sender<Pointer>) -> gtk::DrawingArea {
             y - f64::from(widget.height() / 2),
         );
         if position.centered() {
+            if let Some(entry) = &entry {
+                entry.grab_focus();
+            }
             clicked.set(true);
             pointer.send_replace(Pointer::Clicked);
             widget.queue_draw();
@@ -75,7 +78,7 @@ fn marker(pointer: watch::Sender<Pointer>) -> gtk::DrawingArea {
     area
 }
 
-pub fn run() -> Result<()> {
+pub fn run(test_input: bool) -> Result<()> {
     gtk::init()?;
     let runtime = tokio::runtime::Runtime::new()?;
     let (pointer, position) = watch::channel(Pointer::Outside);
@@ -95,13 +98,25 @@ pub fn run() -> Result<()> {
     ));
     label.set_justify(gtk::Justification::Center);
     layout.append(&label);
-    layout.append(&marker(pointer));
-    let button = gtk::Button::with_label("Start portal test");
+    let entry = test_input.then(gtk::Entry::new);
+    let area = marker(pointer, entry.clone());
+    layout.append(&area);
+    let observed = entry.map(|entry| {
+        label.set_text("This test clicks, scrolls and drags on the square.\nIt types Test7, presses Ctrl+A and types z in the field below.");
+        entry.set_placeholder_text(Some("Keep this window focused during the test"));
+        layout.append(&entry);
+        inputs::observe(&window, &area, &entry)
+    });
+    let button = gtk::Button::with_label(if test_input {
+        "Start input test"
+    } else {
+        "Start portal test"
+    });
     let start = Cell::new(Some(start));
     button.connect_clicked(move |button| {
         button.set_sensitive(false);
         button.set_label("Testing… Close this window to cancel");
-        label.set_text("Approve the KDE prompt for this display.\nKeep the square visible and leave the pointer still.");
+        label.set_text("Approve the KDE prompt for this display.\nKeep the square visible and leave the mouse and keyboard alone.");
         if let Some(tx) = start.take() { let _ = tx.send(()); }
     });
     layout.append(&button);
@@ -123,7 +138,7 @@ pub fn run() -> Result<()> {
             _ = &mut stop => bail!("cancelled before portal request"),
             result = started => result?,
         }
-        portal::run(position, stop).await
+        portal::run(position, observed, stop).await
     });
     glib::MainContext::default().block_on(task)??;
     println!(
