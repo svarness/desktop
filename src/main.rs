@@ -1,6 +1,6 @@
 use std::{
     fs::OpenOptions,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
 };
@@ -164,12 +164,50 @@ impl Action {
     }
 }
 
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
 #[derive(Deserialize)]
 struct Request {
     #[serde(default)]
     id: Value,
-    #[serde(flatten)]
-    action: Action,
+    #[serde(flatten, deserialize_with = "decode_action")]
+    action: Result<Action>,
+}
+
+// Keep action errors alongside the id. Deserialize directly so duplicate fields
+// reach Action's validator instead of being overwritten in a JSON map.
+fn decode_action<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Result<Action>, D::Error> {
+    Ok(Action::deserialize(d).map_err(|e| anyhow::anyhow!("{e}")))
+}
+
+fn read_request(input: &mut impl BufRead) -> io::Result<Option<Request>> {
+    let mut line = Vec::new();
+    // Allow a full payload plus CRLF, even when the terminator spans buffers.
+    let mut limited = input.by_ref().take((MAX_REQUEST_BYTES + 2) as u64);
+    if limited.read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.ends_with(b"\n") {
+        line.pop();
+        if line.ends_with(b"\r") {
+            line.pop();
+        }
+    } else if limited.limit() == 0 {
+        input.skip_until(b'\n')?;
+    }
+
+    let error = if line.len() > MAX_REQUEST_BYTES {
+        anyhow::anyhow!("request exceeds {MAX_REQUEST_BYTES} bytes")
+    } else {
+        match serde_json::from_slice(&line) {
+            Ok(request) => return Ok(Some(request)),
+            Err(e) => e.into(),
+        }
+    };
+    Ok(Some(Request {
+        id: Value::Null,
+        action: Err(error),
+    }))
 }
 
 fn write_json(value: Value) -> Result<()> {
@@ -183,19 +221,23 @@ async fn serve(desktop: &mut Desktop) -> Result<()> {
     // A dedicated reader lets Ctrl+C end an idle session without waiting for a newline.
     let (tx, mut rx) = mpsc::channel(1);
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            if tx.blocking_send(line).is_err() {
+        let mut input = io::stdin().lock();
+        while let Some(request) = read_request(&mut input).transpose() {
+            let failed = request.is_err();
+            if tx.blocking_send(request).is_err() || failed {
                 break;
             }
         }
     });
-    while let Some(line) = rx.recv().await {
-        let reply = match serde_json::from_str::<Request>(&line?) {
-            Ok(Request { id, action }) => match action.run(desktop).await {
-                Ok(result) => json!({"id":id, "result":result}),
-                Err(e) => json!({"id":id, "error":format!("{e:#}")}),
-            },
-            Err(e) => json!({"id":null, "error":e.to_string()}),
+    while let Some(request) = rx.recv().await {
+        let Request { id, action } = request?;
+        let outcome = match action {
+            Ok(action) => action.run(desktop).await,
+            Err(e) => Err(e),
+        };
+        let reply = match outcome {
+            Ok(result) => json!({"id":id, "result":result}),
+            Err(e) => json!({"id":id, "error":format!("{e:#}")}),
         };
         write_json(reply)?;
     }
@@ -239,19 +281,67 @@ mod tests {
         let req: Request = serde_json::from_str(r#"{"id":7,"op":"click","x":100,"y":80}"#).unwrap();
         assert_eq!(req.id, 7);
         assert!(matches!(
-            req.action,
+            req.action.unwrap(),
             Action::Click {
                 button: Button::Left,
                 monitor: None,
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn invalid_actions_keep_the_id_and_never_overwrite_duplicate_fields() {
         for bad in [
-            r#"{"op":"click","x":0,"y":0,"buton":"right"}"#,
-            r#"{"op":"click","x":-1,"y":3}"#,
-            r#"{"op":"unknown"}"#,
+            r#"{"id":"a","op":"click","x":0,"y":0,"buton":"right"}"#,
+            r#"{"id":"a","op":"monitors","x":1}"#,
+            r#"{"id":"a","op":"click","x":-1,"y":3}"#,
+            r#"{"id":"a","op":"unknown"}"#,
+            r#"{"id":"a"}"#,
+            r#"{"op":"monitors","op":"key","chord":"enter","id":"a"}"#,
+            r#"{"id":"a","op":"click","x":1,"x":2,"y":3}"#,
+            r#"{"id":"a","op":"type","text":"a","te\u0078t":"b"}"#,
+            r#"{"id":"a","op":"screenshot","path":"a","path":"b"}"#,
         ] {
-            assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
+            let req = read_request(&mut bad.as_bytes()).unwrap().unwrap();
+            assert_eq!(req.id, "a", "{bad}");
+            assert!(req.action.is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn bad_lines_each_produce_one_error_then_reading_resumes() {
+        let valid = br#"{"id":7,"op":"monitors"}"#;
+        let mut bytes = valid.to_vec();
+        bytes.resize(3 * MAX_REQUEST_BYTES, b' ');
+        bytes.extend_from_slice(valid);
+        bytes.extend_from_slice(b"\n{invalid}\n{\"id\":1,\"op\":\"\xff\"}\n");
+        bytes.extend_from_slice(b"{\"id\":1,\"id\":2,\"op\":\"monitors\"}\n");
+        bytes.extend_from_slice(valid);
+        let mut input = io::BufReader::with_capacity(13, bytes.as_slice());
+        for _ in 0..4 {
+            let req = read_request(&mut input).unwrap().unwrap();
+            assert!(req.id.is_null());
+            assert!(req.action.is_err());
+        }
+        let req = read_request(&mut input).unwrap().unwrap();
+        assert_eq!(req.id, 7);
+        assert!(matches!(req.action, Ok(Action::Monitors {})));
+        assert!(read_request(&mut input).unwrap().is_none());
+    }
+
+    #[test]
+    fn size_limit_excludes_the_line_ending() {
+        for ending in ["\n", "\r\n", ""] {
+            for len in [MAX_REQUEST_BYTES, MAX_REQUEST_BYTES + 1] {
+                let mut bytes = br#"{"op":"monitors"}"#.to_vec();
+                bytes.resize(len, b' ');
+                bytes.extend_from_slice(ending.as_bytes());
+                let mut input = bytes.as_slice();
+                let req = read_request(&mut input).unwrap().unwrap();
+                assert_eq!(req.action.is_ok(), len == MAX_REQUEST_BYTES);
+                assert!(read_request(&mut input).unwrap().is_none());
+            }
         }
     }
 
