@@ -1,5 +1,7 @@
 # desktop
 
+[![CI](https://github.com/svarness/desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/svarness/desktop/actions/workflows/ci.yml) · [MIT licence](LICENSE) · [Releases](https://github.com/svarness/desktop/releases)
+
 Rust library and CLI for Linux desktop automation. Uses the XDG ScreenCast and RemoteDesktop portals, PipeWire and GStreamer. First target: KDE Plasma on Wayland. No daemon, API keys or browser required.
 
 ## Build and check
