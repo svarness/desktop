@@ -4,7 +4,14 @@
 
 Rust library and CLI for desktop automation on Linux (Wayland) and Windows (experimental). Both builds use the same commands and newline-delimited JSON protocol. No daemon, API keys or browser required.
 
-## Build and check
+## Download
+
+Get the x86-64 archive for your OS and `SHA256SUMS` from [the latest release](https://github.com/svarness/desktop/releases/latest). Compare the archive digest with the matching line before extracting. Use `sha256sum` on Linux or `Get-FileHash -Algorithm SHA256` in PowerShell.
+
+- Linux: extract the `.tar.gz` and run `./desktop --version`. The CLI needs a Wayland session, the XDG portals, PipeWire and GStreamer with the plugins listed below. The optional probe also needs GTK4.
+- Windows (experimental): extract the `.zip` and run `.\desktop.exe --version` in PowerShell. See the Windows requirements below.
+
+## Build and check from source
 
 Cargo selects the [platform backend](src/platform/mod.rs) at compile time. The [public Rust API](src/lib.rs) and [CLI and JSON actions](src/protocol.rs) are shared. Use stable Rust.
 
@@ -37,7 +44,7 @@ cargo test --locked --all-targets
 .\target\debug\examples\probe.exe
 ```
 
-Alternatively, download the `desktop-windows-x64` artifact from [CI](https://github.com/svarness/desktop/actions/workflows/ci.yml), extract it and run `.\probe.exe`. It captures each monitor into memory and checks PNG dimensions. Run `.\probe.exe --input` to also move the pointer 32 pixels and back. It sends no clicks or keys.
+If you downloaded the Windows release, run `.\probe.exe` in the extracted folder. It captures each monitor into memory and checks PNG dimensions. Run `.\probe.exe --input` to also move the pointer 32 pixels and back. It sends no clicks or keys.
 
 Windows Graphics Capture targets all active monitors without the Linux portal picker. Windows may show a capture border. The helper uses physical pixels for both logical and captured sizes and stops on a detected display layout change. SendInput cannot control higher-privilege applications or the secure desktop. Only give trusted clients access to the helper.
 
