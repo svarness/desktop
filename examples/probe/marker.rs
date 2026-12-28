@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use desktop::Frame;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
@@ -6,25 +6,13 @@ pub struct Hit {
     pub frame: (usize, usize),
 }
 
-impl Hit {
-    // NotifyPointerMotionAbsolute takes stream-local coordinates, not desktop coordinates.
-    pub fn logical(self, size: (i32, i32)) -> Result<(f64, f64)> {
-        ensure!(size.0 > 0 && size.1 > 0, "invalid portal size: {size:?}");
-        let axis = |pixel: usize, extent: usize, logical: i32| {
-            (pixel as f64 + 0.5) * logical as f64 / extent as f64
-        };
-        Ok((
-            axis(self.pixel.0, self.frame.0, size.0),
-            axis(self.pixel.1, self.frame.1, size.1),
-        ))
-    }
-}
+pub struct Image<'a>(pub Frame<'a>);
 
-pub struct Image<'a> {
-    pub rgba: &'a [u8],
-    pub stride: usize,
-    pub width: usize,
-    pub height: usize,
+impl<'a> std::ops::Deref for Image<'a> {
+    type Target = Frame<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Image<'_> {
@@ -94,17 +82,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fractional_stream_on_offset_monitor() {
-        let hit = Hit {
-            pixel: (1440, 960),
-            frame: (2880, 1920),
-        };
-        let (x, y) = hit.logical((1695, 1130)).unwrap();
-        assert!((x - 847.5).abs() < 0.5 && (y - 565.0).abs() < 0.5);
-        assert!(hit.logical((0, 1130)).is_err());
-    }
-
-    #[test]
     fn finds_only_bordered_target_and_checks_transition() {
         let stride = 300 * 4 + 16;
         let mut data = vec![0; stride * 220];
@@ -124,12 +101,12 @@ mod tests {
                     data[i..i + 3].copy_from_slice(&color);
                 }
             }
-            let frame = Image {
+            let frame = Image(Frame {
                 rgba: &data,
                 stride,
                 width: 300,
                 height: 220,
-            };
+            });
             assert_eq!(frame.locate(), expected);
             assert_eq!(frame.turned_green(hit), color == [0, 240, 60]);
         }

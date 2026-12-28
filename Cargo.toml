@@ -1,5 +1,5 @@
 [package]
-name = "desktop-probe"
+name = "desktop"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -10,8 +10,14 @@ ashpd = { version = "0.14", features = ["remote_desktop", "screencast"] }
 gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25" }
-gtk = { package = "gtk4", version = "0.11" }
+clap = { version = "4", features = ["derive"] }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "signal"] }
+
+[dev-dependencies]
+gtk = { package = "gtk4", version = "0.11" }
 
 [profile.dev]
 debug = 0
