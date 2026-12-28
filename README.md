@@ -2,9 +2,15 @@
 
 [![CI](https://github.com/svarness/desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/svarness/desktop/actions/workflows/ci.yml) · [MIT licence](LICENSE) · [Releases](https://github.com/svarness/desktop/releases)
 
-Rust library and CLI for Linux desktop automation. Uses the XDG ScreenCast and RemoteDesktop portals, PipeWire and GStreamer. First target: KDE Plasma on Wayland. No daemon, API keys or browser required.
+Rust library and CLI for desktop automation on Linux (Wayland) and Windows (experimental). Both builds use the same commands and newline-delimited JSON protocol. No daemon, API keys or browser required.
 
 ## Build and check
+
+Cargo selects the [platform backend](src/platform/mod.rs) at compile time. The [public Rust API](src/lib.rs) and [CLI and JSON actions](src/protocol.rs) are shared. Use stable Rust.
+
+### Linux
+
+Tested on KDE Plasma with the XDG ScreenCast and RemoteDesktop portals and PipeWire.
 
 Requires Rust, pkg-config, GStreamer development files and the `pipewiresrc`, `videoconvert` and `appsink` plugins. The GTK4 test window is a development dependency, not part of the CLI.
 
@@ -20,6 +26,21 @@ Run `cargo run --locked --example probe -- --input` to also test the keyboard, s
 
 After building the CLI, run `python tests/portal.py -v` for isolated cancellation, revocation and lost-reply tests. These use PyGObject, dbus-daemon and the XDG portal interface XML files on a private bus, not your desktop.
 
+### Windows (experimental)
+
+Use Windows 10 version 2004 or later, Direct3D feature level 11.0 or higher and an interactive desktop. To build from source, install Rust with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Linux dependencies are not used.
+
+```powershell
+cargo build --locked --bin desktop --example probe
+cargo test --locked --all-targets
+.\target\debug\desktop.exe monitors
+.\target\debug\examples\probe.exe
+```
+
+Alternatively, download the `desktop-windows-x64` artifact from [CI](https://github.com/svarness/desktop/actions/workflows/ci.yml), extract it and run `.\probe.exe`. It captures each monitor into memory and checks PNG dimensions. Run `.\probe.exe --input` to also move the pointer 32 pixels and back. It sends no clicks or keys.
+
+Windows Graphics Capture targets all active monitors without the Linux portal picker. Windows may show a capture border. The helper uses physical pixels for both logical and captured sizes and stops on a detected display layout change. SendInput cannot control higher-privilege applications or the secure desktop. Only give trusted clients access to the helper.
+
 ## CLI
 
 ```sh
@@ -28,7 +49,7 @@ After building the CLI, run `python tests/portal.py -v` for isolated cancellatio
 ./target/debug/desktop screenshot capture.png --monitor 0
 ```
 
-Each command opens its own portal session. `monitors` and `screenshot` request screen access only. Screenshots are cursor-free PNGs written to new files only. Monitor indices start at zero and refer to the current selection sorted by logical origin (x, then y). Select the same displays each time or use `serve` to keep the selection fixed. When sharing multiple monitors, specify `--monitor` for all coordinates and screenshots.
+Each command opens its own session. `monitors` and `screenshot` request screen access only. Screenshots are cursor-free PNGs written to new files only. Monitor indices start at zero and refer to the current selection sorted by logical origin (x, then y). Select the same displays each time or use `serve` to keep the selection fixed. When sharing multiple monitors, specify `--monitor` for all coordinates and screenshots.
 
 Coordinates start at the top left of the selected screenshot, in pixels. Do not add the monitor origin or apply scaling yourself. A click moves the pointer before pressing the button. These commands send real input:
 
@@ -45,10 +66,11 @@ Scroll acts at the current pointer. Positive steps go down, or right with `--hor
 
 ## Persistent session
 
-`desktop serve` requests screen access once. Add `--pointer` or `--keyboard` to enable those devices. Send one JSON object per line; each line gets a result or error. Close stdin to finish queued requests and end the session.
+`desktop serve` opens a read-only screen session. Add `--pointer` or `--keyboard` to enable those devices. Send one JSON object per line; each line gets a result or error. Close stdin to finish queued requests and end the session.
 
 - Each UTF-8 JSON line can contain up to 64 KiB excluding LF or CRLF. Invalid actions retain their request ID. Malformed JSON and oversized lines get a null ID. The next line is processed normally.
-- SIGINT, SIGTERM and SIGHUP interrupt input and attempt to release held keys and buttons before closing. Portal revocation ends the helper. SIGKILL cannot run cleanup.
+- On Linux, SIGINT, SIGTERM and SIGHUP interrupt input and attempt to release held keys and buttons before closing. Portal revocation ends the helper.
+- On Windows, use EOF for normal shutdown or a console Ctrl+C or Ctrl+Break to interrupt. Forced termination (including Node's `child.kill('SIGINT')` on Windows) can skip cleanup.
 - A portal input reply times out after two seconds. Delivery may already have occurred; do not blindly retry clicks, shortcuts or typing. A failed release stops the helper so cleanup can retry it.
 
 ```sh
@@ -69,4 +91,4 @@ The input operations use the same names as the CLI. For example, with `serve --p
 {"id":8,"op":"type","text":"Hello!"}
 ```
 
-An input result confirms portal delivery, not the application's response. Screenshots use the latest frame; allow the application to redraw before checking the result. For an in-memory Rust example, see [the probe](examples/probe/portal.rs).
+An input result confirms submission to the OS, not the application's response. Screenshots use the latest frame; allow the application to redraw before checking the result. For an in-memory Rust example, see [the probe](examples/probe/portal.rs).

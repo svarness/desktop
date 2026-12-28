@@ -42,3 +42,29 @@ jobs:
         run: |
           cargo build --locked --bin desktop
           /usr/bin/python3 tests/portal.py -v
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --bin desktop --example probe
+      - name: Check CLI without opening a desktop session
+        run: ./target/debug/desktop.exe serve --help
+      - name: Package Windows test binaries
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/debug/desktop.exe, target/debug/examples/probe.exe, README.md, LICENSE dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows-x64
+          path: dist/
+          if-no-files-found: error
