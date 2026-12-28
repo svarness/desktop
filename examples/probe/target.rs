@@ -102,7 +102,7 @@ pub fn run(test_input: bool) -> Result<()> {
     let area = marker(pointer, entry.clone());
     layout.append(&area);
     let observed = entry.map(|entry| {
-        label.set_text("This test clicks, scrolls and drags on the square.\nIt types Test7, presses Ctrl+A and types z in the field below.");
+        label.set_text("This test clicks, scrolls, drags and interrupts a return drag.\nIt types Test7, presses Ctrl+A and types z in the field below.");
         entry.set_placeholder_text(Some("Keep this window focused during the test"));
         layout.append(&entry);
         inputs::observe(&window, &area, &entry)

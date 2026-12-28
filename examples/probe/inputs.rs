@@ -14,6 +14,7 @@ pub struct Observed {
     text: String,
     scroll: f64,
     drag: Option<(f64, f64)>,
+    returning: bool,
 }
 
 impl Observed {
@@ -48,6 +49,12 @@ pub fn observe(
     area.add_controller(wheel);
     let drag = gtk::GestureDrag::new();
     drag.set_button(1);
+    let movement = tx.clone();
+    drag.connect_drag_update(move |_, dx, _| {
+        if dx < -10.0 {
+            movement.send_modify(|s| s.returning = true);
+        }
+    });
     drag.connect_drag_end(move |_, dx, dy| {
         if dx.abs() > 5.0 {
             tx.send_modify(|s| s.drag = Some((dx, dy)));
@@ -59,6 +66,22 @@ pub fn observe(
 
 const WAIT: Duration = Duration::from_secs(3);
 const DISTANCE: f64 = 36.0;
+
+pub async fn verify_release(mut observed: watch::Receiver<Observed>) -> Result<()> {
+    let after = timeout(
+        WAIT,
+        observed.wait_for(|s| s.drag.is_some_and(|(x, _)| x < 0.0)),
+    )
+    .await
+    .context("GTK did not observe release after cancellation")??;
+    let (x, y) = after.drag.unwrap();
+    ensure!(
+        x > -DISTANCE + 3.0 && y.abs() <= 3.0,
+        "return drag did not stop early: ({x}, {y})"
+    );
+    println!("PASS: GTK observed release partway through the return drag ({x:.1}, {y:.1})");
+    Ok(())
+}
 
 pub async fn verify(
     desktop: &mut Desktop,
@@ -105,15 +128,34 @@ pub async fn verify(
         desktop
             .drag(monitor.index, start, (start.0 + dx, start.1), Button::Left)
             .await?;
-        let result = timeout(WAIT, observed.wait_for(|s| s.drag.is_some()))
+        let (x, y) = timeout(WAIT, observed.wait_for(|s| s.drag.is_some()))
             .await
-            .context("GTK did not observe a completed drag")??;
-        let (x, y) = result.drag.unwrap();
+            .context("GTK did not observe a completed drag")??
+            .drag
+            .unwrap();
         ensure!(
             (x - DISTANCE).abs() <= 3.0 && y.abs() <= 3.0,
             "unexpected drag displacement: ({x}, {y})"
         );
         println!("PASS: GTK observed drag and release ({x:.1}, {y:.1})");
+
+        // Cancel only once GTK confirms real motion with the button down, not on a timer.
+        ensure!(
+            matches!(*pointer.borrow(), Pointer::Over(x, y) if (x - DISTANCE).abs() <= 3.0 && y.abs() <= 3.0),
+            "pointer left the drag endpoint"
+        );
+        let end = (start.0 + dx, start.1);
+        tokio::select! {
+            motion = observed.wait_for(|s| s.returning) => { motion?; }
+            result = desktop.drag(monitor.index, end, start, Button::Left) => {
+                result?;
+                anyhow::bail!("return drag completed before it could be interrupted");
+            }
+        }
+        ensure!(
+            desktop.has_pending_input(),
+            "no held button at cancellation"
+        );
         Ok(())
     };
     tokio::select! {

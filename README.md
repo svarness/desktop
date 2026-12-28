@@ -14,7 +14,9 @@ cargo run --locked --example probe
 
 Move the probe onto a monitor, start the test and approve the KDE prompt. Leave the pointer still. The probe clicks once only after GTK reports the pointer within three logical units of the target centre. It checks for a release event and a green square in the captured frame.
 
-Run `cargo run --locked --example probe -- --input` to also test the keyboard, scrolling and dragging. Start the input test and approve the prompt. Leave the mouse and keyboard alone until the window closes. The probe checks that its focused field receives `Test7`, that Ctrl+A followed by `z` replaces the text, and that GTK reports a downward scroll and a completed drag on the square.
+Run `cargo run --locked --example probe -- --input` to also test the keyboard, scrolling and dragging. Start the input test and approve the prompt. Leave the mouse and keyboard alone until the window closes. The probe checks that its focused field receives `Test7`, that Ctrl+A followed by `z` replaces the text, and that GTK reports a downward scroll and a completed drag on the square. A second drag is cancelled after GTK observes movement. The session closes and the probe checks for a release before the drag reaches its destination.
+
+After building the CLI, run `python tests/portal.py -v` for isolated cancellation, revocation and lost-reply tests. These use PyGObject, dbus-daemon and the XDG portal interface XML files on a private bus, not your desktop.
 
 ## CLI
 
@@ -41,7 +43,11 @@ Scroll acts at the current pointer. Positive steps go down, or right with `--hor
 
 ## Persistent session
 
-`desktop serve` requests screen access once. Add `--pointer` or `--keyboard` to enable those devices. Send one JSON object per line; each line gets a result or error. Close stdin to end the session. Ctrl+C interrupts the current action and attempts to release held keys and buttons before closing.
+`desktop serve` requests screen access once. Add `--pointer` or `--keyboard` to enable those devices. Send one JSON object per line; each line gets a result or error. Close stdin to finish queued requests and end the session.
+
+- Each UTF-8 JSON line can contain up to 64 KiB excluding LF or CRLF. Invalid actions retain their request ID. Malformed JSON and oversized lines get a null ID. The next line is processed normally.
+- SIGINT, SIGTERM and SIGHUP interrupt input and attempt to release held keys and buttons before closing. Portal revocation ends the helper. SIGKILL cannot run cleanup.
+- A portal input reply times out after two seconds. Delivery may already have occurred; do not blindly retry clicks, shortcuts or typing. A failed release stops the helper so cleanup can retry it.
 
 ```sh
 ./target/debug/desktop serve <<'JSON'

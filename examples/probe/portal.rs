@@ -69,6 +69,7 @@ pub async fn run(
         _ = &mut stop => bail!("cancelled; no click sent"),
         result = Desktop::open(Access { screen: true, pointer: true, keyboard: observed.is_some() }) => result?,
     };
+    let revoked = desktop.closed();
     let test = async {
         let (monitor, hit) = aim(&mut desktop, &mut pointer).await?;
         let position = *pointer.borrow();
@@ -86,16 +87,21 @@ pub async fn run(
         })
         .await
         .context("click sent but GTK release and green frame were not both observed")??;
-        if let Some(observed) = observed {
-            inputs::verify(&mut desktop, monitor, hit.pixel, &pointer, observed).await?;
+        if let Some(observed) = &observed {
+            inputs::verify(&mut desktop, monitor, hit.pixel, &pointer, observed.clone()).await?;
         }
         Ok(())
     };
     let result = tokio::select! {
         biased;
         _ = stop => Err(anyhow::anyhow!("probe cancelled")),
+        _ = revoked => Err(anyhow::anyhow!("portal closed during the test")),
         result = test => result,
     };
     desktop.close().await?;
-    result
+    result?;
+    if let Some(observed) = observed {
+        inputs::verify_release(observed).await?;
+    }
+    Ok(())
 }
