@@ -93,11 +93,13 @@ impl Desktop {
 
     async fn press(&mut self, input: Held) -> Result<()> {
         // A lost D-Bus reply does not prove the press wasn't delivered.
+        self.ensure_open()?;
         self.held.push(input);
         self.portal().send(input, KeyState::Pressed).await
     }
 
     fn ready(&self, keyboard: bool) -> Result<()> {
+        self.ensure_open()?;
         ensure!(self.held.is_empty(), "unreleased input; close this session");
         if keyboard {
             ensure!(self.access.keyboard, "keyboard access required");

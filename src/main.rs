@@ -270,6 +270,7 @@ async fn main() -> Result<()> {
     let result = tokio::select! {
         biased;
         sig = stop => Err(anyhow::anyhow!("interrupted by {sig}")),
+        _ = desktop.closed() => Err(anyhow::anyhow!("portal session closed")),
         result = async {
             match mode {
                 Mode::Serve { .. } => serve(&mut desktop).await,

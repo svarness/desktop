@@ -227,6 +227,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "clap",
+ "futures-util",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",

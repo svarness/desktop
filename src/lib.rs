@@ -4,7 +4,7 @@ mod capture;
 mod input;
 mod keyboard;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use ashpd::desktop::{
@@ -12,7 +12,9 @@ use ashpd::desktop::{
     remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions},
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType, Stream},
 };
+use futures_util::StreamExt;
 use serde::Serialize;
+use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
 use capture::Capture;
@@ -105,6 +107,21 @@ impl Portal {
         }
     }
 
+    // Subscribe before Start. The first change signals readiness; dropping the
+    // sender signals revocation or disconnection, including while stdin is idle.
+    async fn watch_session(self: Arc<Self>, tx: watch::Sender<()>) -> ashpd::Result<()> {
+        let mut events = match &*self {
+            Self::View(session) => session.receive_closed().await?.boxed(),
+            Self::Control(_, session) => session.receive_closed().await?.boxed(),
+        };
+        tx.send_replace(());
+        tokio::select! {
+            _ = events.next() => (),
+            _ = tx.closed() => (),
+        }
+        Ok(())
+    }
+
     async fn close(&self) -> Result<()> {
         timeout(Duration::from_secs(2), async {
             match self {
@@ -119,7 +136,8 @@ impl Portal {
 }
 
 pub struct Desktop {
-    portal: Option<Portal>,
+    portal: Option<Arc<Portal>>,
+    lifetime: watch::Receiver<()>,
     access: Access,
     feeds: Vec<Feed>,
     held: Vec<input::Held>,
@@ -143,21 +161,50 @@ impl Desktop {
         } else {
             Portal::View(cast.create_session(Default::default()).await?)
         };
+        let portal = Arc::new(portal);
+        let (tx, lifetime) = watch::channel(());
+        let watcher = tokio::spawn(portal.clone().watch_session(tx));
         let mut desktop = Self {
             portal: Some(portal),
+            lifetime,
             access,
             feeds: Vec::new(),
             held: Vec::new(),
         };
-        if let Err(error) = desktop.connect(&cast).await {
+        let result = async {
+            if desktop.lifetime.changed().await.is_err() {
+                watcher.await??;
+                anyhow::bail!("portal closed before startup");
+            }
+            tokio::select! {
+                biased;
+                _ = desktop.closed() => anyhow::bail!("portal closed during startup"),
+                result = desktop.connect(&cast) => result,
+            }
+        }
+        .await;
+        if let Err(error) = result {
             let _ = desktop.close().await;
             return Err(error);
         }
         Ok(desktop)
     }
 
+    /// Resolves when the portal ends the session. Can run alongside an action.
+    pub fn closed(&self) -> impl Future<Output = ()> + use<> {
+        let mut lifetime = self.lifetime.clone();
+        async move {
+            let _ = lifetime.changed().await;
+        }
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        ensure!(self.lifetime.has_changed().is_ok(), "portal session closed");
+        Ok(())
+    }
+
     async fn connect(&mut self, cast: &Screencast) -> Result<()> {
-        let portal = self.portal.as_ref().unwrap();
+        let portal = self.portal.as_deref().unwrap();
         let mut streams = portal.start(cast, self.access).await?;
         if !self.access.screen {
             return Ok(());
@@ -200,6 +247,7 @@ impl Desktop {
     }
 
     fn feed(&self, index: usize) -> Result<&Feed> {
+        self.ensure_open()?;
         self.feeds
             .get(index)
             .with_context(|| format!("monitor {index} not in this session"))

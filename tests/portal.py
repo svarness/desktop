@@ -48,6 +48,7 @@ class PortalTest(unittest.TestCase):
             reply.return_value(None)
             return
         if method == 'NotifyKeyboardKeycode':
+            self.session = args[0]
             code, pressed = args[-2:]
             self.events.append(code if pressed else -code)
             if self.fault and self.fault(self.events[-1]):
@@ -99,6 +100,16 @@ class PortalTest(unittest.TestCase):
         self.fault = interrupt
         self.run_chord()
         self.assertNotEqual(self.proc.returncode, 0)
+
+    def test_revocation_interrupts_pending_input(self):
+        def revoke(event):
+            if event == 29:
+                self.conn.emit_signal(None, self.session, 'org.freedesktop.portal.Session',
+                                      'Closed', GLib.Variant('(a{sv})', ({},)))
+                return True
+        self.fault = revoke
+        self.run_chord([29, -29, 'close'])
+        self.assertIn('portal session closed', self.error)
 
     def test_cancelled_permission_never_sends_input(self):
         self.deny = True
