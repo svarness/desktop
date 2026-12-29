@@ -31,6 +31,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -41,8 +44,10 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
-          rustc +stable -vV
-          cargo +stable build --locked --release --bin desktop --example probe
+          rustup default stable
+          rustc -vV
+          cargo build --locked --release --bin desktop --example probe \
+            --message-format=json-render-diagnostics > build.jsonl
       - name: Check the binaries and prepare the archive contents
         shell: bash
         run: |
@@ -59,12 +64,49 @@ jobs:
       - name: Package Windows
         if: runner.os == 'Windows'
         run: Compress-Archive -Path dist/* -DestinationPath "stage/desktop-v$env:VERSION-$env:PLATFORM.zip"
-      - name: Record the archive digest
+      - name: Inventory the build and checksum both files
         shell: bash
-        working-directory: stage
-        run: sha256sum desktop-v* > "$PLATFORM.sha256"
+        run: |
+          base="desktop-v$VERSION-$PLATFORM"
+          python scripts/sbom.py build.jsonl stage/desktop-v* > "stage/$base.cdx.json"
+          cd stage
+          sha256sum desktop-v* > "$PLATFORM.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.platform }}
           path: stage/
           if-no-files-found: error
+
+  attest:
+    needs: package
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: stage
+          merge-multiple: true
+      - name: Check both staged archives and inventories
+        working-directory: stage
+        run: |
+          sha256sum -c linux-x86_64.sha256 windows-x86_64.sha256
+          for archive in desktop-v*-linux-x86_64.tar.gz desktop-v*-windows-x86_64.zip; do
+            base=${archive%.tar.gz}
+            digest=$(sha256sum "$archive" | cut -d' ' -f1)
+            jq -e --arg name "$archive" --arg hash "$digest" '
+              (.components | length > 0) and (.metadata.component |
+              .name == $name and any(.hashes[]; .alg == "SHA-256" and .content == $hash))
+            ' "${base%.zip}.cdx.json"
+          done
+          test "$(find . -name 'desktop-v*' -type f | wc -l)" -eq 4
+      - name: Attest build provenance for archives and inventories
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'stage/desktop-v*'
