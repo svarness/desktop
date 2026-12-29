@@ -8,6 +8,8 @@ Rust library and CLI for desktop automation on Linux (Wayland) and Windows (expe
 
 Get the x86-64 archive for your OS and `SHA256SUMS` from [the latest release](https://github.com/svarness/desktop/releases/latest). Compare the archive digest with the matching line before extracting. Use `sha256sum` on Linux or `Get-FileHash -Algorithm SHA256` in PowerShell.
 
+For releases after v0.2.0, verify the archive and its `.cdx.json` dependency inventory against the build provenance before running either binary. See [security, verification and private reporting](SECURITY.md).
+
 - Linux: extract the `.tar.gz` and run `./desktop --version`. The CLI needs a Wayland session, the XDG portals, PipeWire and GStreamer with the plugins listed below. The optional probe also needs GTK4.
 - Windows (experimental): extract the `.zip` and run `.\desktop.exe --version` in PowerShell. See the Windows requirements below.
 
